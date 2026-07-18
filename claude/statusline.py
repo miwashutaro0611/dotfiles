@@ -229,10 +229,6 @@ def load_existing_snapshot(output_path):
     return snapshot if isinstance(snapshot, dict) else None
 
 
-def existing_snapshot_has_usage(output_path):
-    return snapshot_has_usage(load_existing_snapshot(output_path))
-
-
 def snapshot_metric_groups(snapshot):
     metrics = snapshot.get('metrics') if isinstance(snapshot, dict) else None
     if not isinstance(metrics, list):
