@@ -695,6 +695,84 @@ class CodexRunCatMetricsTests(unittest.TestCase):
                 ],
             )
 
+    def test_non_number_numeric_fields_are_omitted_without_failure(self):
+        invalid_cases = (
+            self.token_count_event(
+                "64000",
+                256000,
+                {"window_minutes": 300, "used_percent": "12.5"},
+                {"window_minutes": {"minutes": 10080}, "used_percent": 40},
+            ),
+            self.token_count_event(
+                64000,
+                {"tokens": 256000},
+                {"window_minutes": "300", "used_percent": 12.5},
+                {"window_minutes": 10080, "used_percent": {"percent": 40}},
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for index, event in enumerate(invalid_cases):
+                with self.subTest(index=index):
+                    transcript_path = Path(temp_dir) / f"non-number-{index}.jsonl"
+                    transcript_path.write_text(json.dumps(event), encoding="utf-8")
+                    output_path = Path(temp_dir) / f"non-number-{index}.json"
+
+                    result = self.run_hook(
+                        {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                        output_path,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "{}\n")
+                    self.assertEqual(result.stderr, "")
+                    output_text = output_path.read_text(encoding="utf-8")
+                    self.assertNotIn("NaN", output_text)
+                    self.assertNotIn("Infinity", output_text)
+                    snapshot = json.loads(output_text)
+                    self.assertEqual(snapshot["title"], "Codex")
+                    self.assertEqual(snapshot["symbol"], "camera.aperture")
+                    self.assertEqual(
+                        snapshot["metrics"],
+                        [{"title": "Model", "formattedValue": "gpt-test"}],
+                    )
+                    self.assertNotIn("metricsBarValue", snapshot)
+                    parsed_timestamp = datetime.fromisoformat(
+                        snapshot["lastUpdatedDate"].replace("Z", "+00:00")
+                    )
+                    self.assertIsNotNone(parsed_timestamp.tzinfo)
+
+    def test_high_precision_context_uses_g_format_and_rounds_normalized_value(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transcript_path = Path(temp_dir) / "high-precision.jsonl"
+            transcript_path.write_text(
+                json.dumps(self.token_count_event(1, 3, None, None)),
+                encoding="utf-8",
+            )
+            output_path = Path(temp_dir) / "high-precision.json"
+
+            result = self.run_hook(
+                {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["metricsBarValue"], "33.3333%")
+            self.assertEqual(
+                snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "gpt-test"},
+                    {
+                        "title": "Context",
+                        "formattedValue": "33.3333%",
+                        "normalizedValue": 0.3333,
+                    },
+                ],
+            )
+
     def test_malformed_and_non_object_hook_input_use_codex_model(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             hook_inputs = (
