@@ -56,6 +56,96 @@ class RunCatMetricsTests(unittest.TestCase):
             check=False,
         )
 
+    def run_statusline_harness(self, payload, output_path, setup):
+        harness = "\n".join(
+            (
+                "import io",
+                "import os",
+                "import runpy",
+                "import sys",
+                "import time",
+                textwrap.dedent(setup).strip(),
+                f'os.environ["RUNCAT_OUT_FILE"] = {str(output_path)!r}',
+                'os.environ["TZ"] = "UTC"',
+                'getattr(time, "tzset", lambda: None)()',
+                f"sys.stdin = io.StringIO({json.dumps(payload)!r})",
+                f"runpy.run_path({str(STATUSLINE)!r}, run_name=\"__main__\")",
+            )
+        )
+        return subprocess.run(
+            [sys.executable, "-c", harness],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def assert_fixed_jst_fallback(self, setup):
+        payload = {
+            "model": {"display_name": "Claude Fallback"},
+            "workspace": {"current_dir": "/tmp"},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 18, "resets_at": 0.5},
+            },
+        }
+        expected_stdout = (
+            " Claude Fallback \n"
+            " 5h \x1b[38;2;91;200;80m\u2588\u258a\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 18%\x1b[0m "
+            "\x1b[2m(01/01 00:00)\x1b[0m "
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            result = self.run_statusline_harness(payload, output_path, setup)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stdout, expected_stdout)
+            self.assertEqual(
+                json.loads(output_path.read_text(encoding="utf-8"))["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "Claude Fallback"},
+                    {
+                        "title": "5h",
+                        "formattedValue": "18%",
+                        "normalizedValue": 0.18,
+                    },
+                    {"title": "5h Reset", "formattedValue": "01/01 09:00"},
+                ],
+            )
+
+    def test_unavailable_zoneinfo_module_uses_fixed_jst_fallback(self):
+        self.assert_fixed_jst_fallback(
+            """
+            import builtins
+
+            real_import = builtins.__import__
+
+            def import_without_zoneinfo(name, *args, **kwargs):
+                if name == "zoneinfo":
+                    raise ImportError("simulated unavailable zoneinfo")
+                return real_import(name, *args, **kwargs)
+
+            builtins.__import__ = import_without_zoneinfo
+            """
+        )
+
+    def test_unavailable_timezone_data_uses_fixed_jst_fallback(self):
+        self.assert_fixed_jst_fallback(
+            """
+            import types
+
+            fake_zoneinfo = types.ModuleType("zoneinfo")
+
+            class MissingTimezoneData:
+                def __init__(self, key):
+                    raise RuntimeError(f"simulated missing timezone data: {key}")
+
+            fake_zoneinfo.ZoneInfo = MissingTimezoneData
+            sys.modules["zoneinfo"] = fake_zoneinfo
+            """
+        )
+
     def test_official_snapshot_and_exact_statusline_stdout(self):
         payload = {
             "model": {"display_name": "Claude Test"},
@@ -151,6 +241,126 @@ class RunCatMetricsTests(unittest.TestCase):
                 output_path.read_text(encoding="utf-8"),
                 original_snapshot,
                 "a model-only update must not erase the last known usage values",
+            )
+
+    def test_partial_usage_updates_preserve_missing_metric_groups(self):
+        full_payload = {
+            "model": {"display_name": "Claude Full"},
+            "workspace": {"current_dir": "/tmp"},
+            "context_window": {"used_percentage": 42.25},
+            "rate_limits": {
+                "five_hour": {
+                    "used_percentage": 18,
+                    "resets_at": 1784954409,
+                },
+                "seven_day": {
+                    "used_percentage": 31.5,
+                    "resets_at": 1784954409,
+                },
+            },
+        }
+        context_only_payload = {
+            "model": {"display_name": "Claude Context"},
+            "workspace": {"current_dir": "/tmp"},
+            "context_window": {"used_percentage": 55},
+        }
+        five_hour_only_payload = {
+            "model": {"display_name": "Claude 5h"},
+            "workspace": {"current_dir": "/tmp"},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 25},
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            full_result = self.run_statusline(full_payload, output_path)
+            self.assertEqual(full_result.returncode, 0, full_result.stderr)
+
+            context_result = self.run_statusline(context_only_payload, output_path)
+            self.assertEqual(context_result.returncode, 0, context_result.stderr)
+            context_snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(context_snapshot["metricsBarValue"], "55%")
+            self.assertEqual(
+                context_snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "Claude Context"},
+                    {
+                        "title": "Context",
+                        "formattedValue": "55%",
+                        "normalizedValue": 0.55,
+                    },
+                    {
+                        "title": "5h",
+                        "formattedValue": "18%",
+                        "normalizedValue": 0.18,
+                    },
+                    {"title": "5h Reset", "formattedValue": "07/25 13:40"},
+                    {
+                        "title": "7d",
+                        "formattedValue": "31.5%",
+                        "normalizedValue": 0.315,
+                    },
+                    {"title": "7d Reset", "formattedValue": "07/25 13:40"},
+                ],
+            )
+
+            full_result = self.run_statusline(full_payload, output_path)
+            self.assertEqual(full_result.returncode, 0, full_result.stderr)
+
+            five_hour_result = self.run_statusline(five_hour_only_payload, output_path)
+            self.assertEqual(five_hour_result.returncode, 0, five_hour_result.stderr)
+            five_hour_snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(five_hour_snapshot["metricsBarValue"], "42.25%")
+            self.assertEqual(
+                five_hour_snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "Claude 5h"},
+                    {
+                        "title": "Context",
+                        "formattedValue": "42.25%",
+                        "normalizedValue": 0.4225,
+                    },
+                    {
+                        "title": "5h",
+                        "formattedValue": "25%",
+                        "normalizedValue": 0.25,
+                    },
+                    {
+                        "title": "7d",
+                        "formattedValue": "31.5%",
+                        "normalizedValue": 0.315,
+                    },
+                    {"title": "7d Reset", "formattedValue": "07/25 13:40"},
+                ],
+            )
+
+    def test_partial_usage_update_overwrites_corrupt_existing_snapshot(self):
+        payload = {
+            "model": {"display_name": "Claude Context"},
+            "workspace": {"current_dir": "/tmp"},
+            "context_window": {"used_percentage": 55},
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            output_path.write_text("{", encoding="utf-8")
+
+            result = self.run_statusline(payload, output_path)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["metricsBarValue"], "55%")
+            self.assertEqual(
+                snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "Claude Context"},
+                    {
+                        "title": "Context",
+                        "formattedValue": "55%",
+                        "normalizedValue": 0.55,
+                    },
+                ],
             )
 
     def test_reset_metrics_use_jst_without_changing_terminal_utc_suffixes(self):

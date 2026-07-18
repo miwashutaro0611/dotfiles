@@ -7,15 +7,28 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 BLOCKS = ' ▏▎▍▌▋▊▉█'
 R = '\033[0m'
 DIM = '\033[2m'
 CYAN = '\033[36m'
 GREEN = '\033[32m'
-JST = ZoneInfo('Asia/Tokyo')
+FIXED_JST = timezone(timedelta(hours=9), name='JST')
+METRIC_GROUPS = (
+    ('Context', None),
+    ('5h', '5h Reset'),
+    ('7d', '7d Reset'),
+)
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    JST = FIXED_JST
+else:
+    try:
+        JST = ZoneInfo('Asia/Tokyo')
+    except Exception:
+        JST = FIXED_JST
 
 
 def as_dict(value):
@@ -207,20 +220,68 @@ def snapshot_has_usage(snapshot):
     )
 
 
-def existing_snapshot_has_usage(output_path):
+def load_existing_snapshot(output_path):
     try:
         with open(output_path, encoding='utf-8') as snapshot_file:
-            return snapshot_has_usage(json.load(snapshot_file))
+            snapshot = json.load(snapshot_file)
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
-        return False
+        return None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def existing_snapshot_has_usage(output_path):
+    return snapshot_has_usage(load_existing_snapshot(output_path))
+
+
+def snapshot_metric_groups(snapshot):
+    metrics = snapshot.get('metrics') if isinstance(snapshot, dict) else None
+    if not isinstance(metrics, list):
+        return {}
+
+    metrics_by_title = {
+        metric.get('title'): metric
+        for metric in metrics
+        if isinstance(metric, dict) and isinstance(metric.get('title'), str)
+    }
+    groups = {}
+    for percentage_title, reset_title in METRIC_GROUPS:
+        percentage_metric_value = metrics_by_title.get(percentage_title)
+        if percentage_metric_value is None:
+            continue
+        group = [percentage_metric_value]
+        if reset_title is not None and reset_title in metrics_by_title:
+            group.append(metrics_by_title[reset_title])
+        groups[percentage_title] = group
+    return groups
+
+
+def merge_usage_groups(snapshot, existing_snapshot):
+    new_groups = snapshot_metric_groups(snapshot)
+    existing_groups = snapshot_metric_groups(existing_snapshot)
+    merged_snapshot = dict(snapshot)
+    merged_metrics = [snapshot['metrics'][0]]
+    for percentage_title, _ in METRIC_GROUPS:
+        merged_metrics.extend(
+            new_groups.get(percentage_title)
+            or existing_groups.get(percentage_title, ())
+        )
+    merged_snapshot['metrics'] = merged_metrics
+
+    if 'Context' not in new_groups and 'Context' in existing_groups:
+        if 'metricsBarValue' in existing_snapshot:
+            merged_snapshot['metricsBarValue'] = existing_snapshot['metricsBarValue']
+    return merged_snapshot
 
 
 def write_runcat_snapshot(snapshot):
     output_path = os.environ.get('RUNCAT_OUT_FILE') or os.path.expanduser(
         '~/.claude/runcat-usage.json'
     )
-    if not snapshot_has_usage(snapshot) and existing_snapshot_has_usage(output_path):
+    existing_snapshot = load_existing_snapshot(output_path)
+    if not snapshot_has_usage(snapshot) and snapshot_has_usage(existing_snapshot):
         return
+    if snapshot_has_usage(snapshot) and snapshot_has_usage(existing_snapshot):
+        snapshot = merge_usage_groups(snapshot, existing_snapshot)
     atomic_write_json(output_path, snapshot)
 
 
