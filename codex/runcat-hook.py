@@ -6,7 +6,19 @@ import math
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+
+FIXED_JST = timezone(timedelta(hours=9), name="JST")
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    JST = FIXED_JST
+else:
+    try:
+        JST = ZoneInfo("Asia/Tokyo")
+    except Exception:
+        JST = FIXED_JST
 
 
 def as_dict(value):
@@ -88,6 +100,16 @@ def window_title(window_minutes):
     return f"{window_minutes:g}m"
 
 
+def format_reset(resets_at):
+    resets_at = finite_number(resets_at)
+    if resets_at is None or resets_at < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(resets_at, JST).strftime("%m/%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def build_snapshot(model, token_count):
     metrics = [{"title": "Model", "formattedValue": model}]
     context = context_percentage(token_count)
@@ -103,6 +125,9 @@ def build_snapshot(model, token_count):
         if title is None or percentage is None or title in seen_titles:
             continue
         metrics.append(percentage_metric(title, percentage))
+        reset = format_reset(data.get("resets_at"))
+        if reset is not None:
+            metrics.append({"title": f"{title} Reset", "formattedValue": reset})
         seen_titles.add(title)
 
     snapshot = {
