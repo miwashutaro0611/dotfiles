@@ -47,7 +47,7 @@ brew bundle --file=Brewfile
 | `zsh/.zshrc` `.zshenv` `.zprofile` | `~/.zshrc` ほか |
 | `git/.gitconfig` `.gitignore_global` | `~/.gitconfig` ほか |
 | `claude/{settings.json, statusline.py, ..., agents/}` | `~/.claude/...` |
-| `codex/config.toml` | `~/.codex/config.toml` |
+| `codex/{config.toml, hooks.json, runcat-hook.py}` | `~/.codex/{config.toml, hooks.json, runcat-hook.py}` |
 | `gemini/settings.json` | `~/.gemini/settings.json` |
 | `ai/AGENTS.md` | `~/AGENTS.md` |
 | `starship/starship.toml` | `~/.config/starship.toml` |

@@ -62,6 +62,8 @@ LINKS=(
   "claude/agents::$HOME/.claude/agents"
 
   "codex/config.toml::$HOME/.codex/config.toml"
+  "codex/hooks.json::$HOME/.codex/hooks.json"
+  "codex/runcat-hook.py::$HOME/.codex/runcat-hook.py"
   "gemini/settings.json::$HOME/.gemini/settings.json"
 
   "ai/AGENTS.md::$HOME/AGENTS.md"
