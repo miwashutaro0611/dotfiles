@@ -122,8 +122,14 @@ class RunCatMetricsTests(unittest.TestCase):
             "workspace": {"current_dir": "/tmp"},
             "context_window": {"used_percentage": 42.25},
             "rate_limits": {
-                "five_hour": {"used_percentage": 18},
-                "seven_day": {"used_percentage": 31.5},
+                "five_hour": {
+                    "used_percentage": 18,
+                    "resets_at": 1784954409,
+                },
+                "seven_day": {
+                    "used_percentage": 31.5,
+                    "resets_at": 1784954409,
+                },
             },
         }
         sparse_payload = {
@@ -145,6 +151,148 @@ class RunCatMetricsTests(unittest.TestCase):
                 output_path.read_text(encoding="utf-8"),
                 original_snapshot,
                 "a model-only update must not erase the last known usage values",
+            )
+
+    def test_reset_metrics_use_jst_without_changing_terminal_utc_suffixes(self):
+        payload = {
+            "model": {"display_name": "Claude Test"},
+            "workspace": {"current_dir": "/tmp"},
+            "context_window": {"used_percentage": 42.25},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 18, "resets_at": 0.5},
+                "seven_day": {"used_percentage": 31.5, "resets_at": 1.5},
+            },
+        }
+        expected_stdout = (
+            " Claude Test \n"
+            " ctx \x1b[38;2;215;200;80m\u2588\u2588\u2588\u2588\u258f\u2591\u2591\u2591\u2591\u2591 42%\x1b[0m \n"
+            " 5h \x1b[38;2;91;200;80m\u2588\u258a\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 18%\x1b[0m "
+            "\x1b[2m(01/01 00:00)\x1b[0m \n"
+            " 7d \x1b[38;2;160;200;80m\u2588\u2588\u2588\u258f\u2591\u2591\u2591\u2591\u2591\u2591 32%\x1b[0m "
+            "\x1b[2m(01/01 00:00)\x1b[0m "
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            result = self.run_statusline(
+                payload,
+                output_path,
+                env_overrides={"TZ": "UTC"},
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stdout, expected_stdout)
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(snapshot["metricsBarValue"], "42.25%")
+        self.assertEqual(
+            snapshot["metrics"],
+            [
+                {"title": "Model", "formattedValue": "Claude Test"},
+                {
+                    "title": "Context",
+                    "formattedValue": "42.25%",
+                    "normalizedValue": 0.4225,
+                },
+                {
+                    "title": "5h",
+                    "formattedValue": "18%",
+                    "normalizedValue": 0.18,
+                },
+                {"title": "5h Reset", "formattedValue": "01/01 09:00"},
+                {
+                    "title": "7d",
+                    "formattedValue": "31.5%",
+                    "normalizedValue": 0.315,
+                },
+                {"title": "7d Reset", "formattedValue": "01/01 09:00"},
+            ],
+        )
+
+    def test_reset_metric_formats_known_epoch_in_jst(self):
+        payload = {
+            "model": {"display_name": "Claude Test"},
+            "workspace": {"current_dir": "/tmp"},
+            "rate_limits": {
+                "five_hour": {
+                    "used_percentage": 18,
+                    "resets_at": 1784954409,
+                },
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            result = self.run_statusline(
+                payload,
+                output_path,
+                env_overrides={"TZ": "UTC"},
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            snapshot["metrics"][2],
+            {"title": "5h Reset", "formattedValue": "07/25 13:40"},
+        )
+
+    def test_invalid_reset_values_and_orphaned_resets_are_omitted(self):
+        statusline = load_statusline_module()
+        invalid_resets = [
+            True,
+            "1784954409",
+            -1,
+            math.nan,
+            math.inf,
+            1e300,
+            10**1000,
+        ]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for invalid_reset in invalid_resets:
+                with self.subTest(reset=invalid_reset):
+                    snapshot = statusline.build_runcat_snapshot(
+                        "Claude Test",
+                        None,
+                        18,
+                        None,
+                        five_hour_reset=invalid_reset,
+                    )
+                    self.assertEqual(
+                        snapshot["metrics"],
+                        [
+                            {"title": "Model", "formattedValue": "Claude Test"},
+                            {
+                                "title": "5h",
+                                "formattedValue": "18%",
+                                "normalizedValue": 0.18,
+                            },
+                        ],
+                    )
+
+            orphaned_payload = {
+                "model": {"display_name": "Claude Test"},
+                "workspace": {"current_dir": "/tmp"},
+                "rate_limits": {
+                    "five_hour": {
+                        "used_percentage": True,
+                        "resets_at": 1784954409,
+                    },
+                    "seven_day": {
+                        "used_percentage": "31.5",
+                        "resets_at": 1784954409,
+                    },
+                },
+            }
+            orphaned_path = Path(temp_dir) / "orphaned.json"
+            orphaned_result = self.run_statusline(orphaned_payload, orphaned_path)
+
+            self.assertEqual(orphaned_result.returncode, 0, orphaned_result.stderr)
+            self.assertEqual(
+                json.loads(orphaned_path.read_text(encoding="utf-8"))["metrics"],
+                [{"title": "Model", "formattedValue": "Claude Test"}],
             )
 
     def test_snapshot_preserves_precision_and_rounds_normalized_value(self):

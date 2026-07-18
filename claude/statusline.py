@@ -8,12 +8,14 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 BLOCKS = ' ▏▎▍▌▋▊▉█'
 R = '\033[0m'
 DIM = '\033[2m'
 CYAN = '\033[36m'
 GREEN = '\033[32m'
+JST = ZoneInfo('Asia/Tokyo')
 
 
 def as_dict(value):
@@ -119,15 +121,43 @@ def percentage_metric(title, value):
     }
 
 
-def build_runcat_snapshot(model, context, five_hour, seven_day):
+def format_runcat_reset(resets_at):
+    if isinstance(resets_at, bool) or not isinstance(resets_at, (int, float)):
+        return None
+    if isinstance(resets_at, float) and not math.isfinite(resets_at):
+        return None
+    if resets_at < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(resets_at, JST).strftime('%m/%d %H:%M')
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def build_runcat_snapshot(
+    model,
+    context,
+    five_hour,
+    seven_day,
+    five_hour_reset=None,
+    seven_day_reset=None,
+):
     metrics = [{'title': 'Model', 'formattedValue': model}]
-    for title, value in (
-        ('Context', context),
-        ('5h', five_hour),
-        ('7d', seven_day),
+    if context is not None:
+        metrics.append(percentage_metric('Context', context))
+    for title, value, resets_at in (
+        ('5h', five_hour, five_hour_reset),
+        ('7d', seven_day, seven_day_reset),
     ):
-        if value is not None:
-            metrics.append(percentage_metric(title, value))
+        if value is None:
+            continue
+        metrics.append(percentage_metric(title, value))
+        formatted_reset = format_runcat_reset(resets_at)
+        if formatted_reset is not None:
+            metrics.append({
+                'title': f'{title} Reset',
+                'formattedValue': formatted_reset,
+            })
 
     snapshot = {
         'title': 'Claude Code',
@@ -242,6 +272,8 @@ def main():
             context,
             five_hour,
             seven_day,
+            five_data.get('resets_at'),
+            week_data.get('resets_at'),
         )
         write_runcat_snapshot(snapshot)
     except Exception:
