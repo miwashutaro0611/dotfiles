@@ -13,10 +13,18 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATUSLINE = REPO_ROOT / "claude" / "statusline.py"
+CODEX_HOOK = REPO_ROOT / "codex" / "runcat-hook.py"
 
 
 def load_statusline_module():
     spec = importlib.util.spec_from_file_location("claude_statusline", STATUSLINE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_codex_hook_module():
+    spec = importlib.util.spec_from_file_location("codex_runcat_hook", CODEX_HOOK)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -383,6 +391,397 @@ class RunCatMetricsTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 statusline.atomic_write_json(
+                    str(output_path),
+                    {"normalizedValue": math.nan},
+                )
+
+            self.assertFalse(output_path.exists())
+            self.assertEqual(list(Path(temp_dir).glob(".runcat-*")), [])
+
+
+class CodexRunCatMetricsTests(unittest.TestCase):
+    maxDiff = None
+
+    def run_hook(self, payload, output_path=None, env_overrides=None):
+        if isinstance(payload, str):
+            input_text = payload
+        else:
+            input_text = json.dumps(payload)
+        env = os.environ.copy()
+        if output_path is None:
+            env.pop("RUNCAT_OUT_FILE", None)
+        else:
+            env["RUNCAT_OUT_FILE"] = str(output_path)
+        if env_overrides:
+            env.update(env_overrides)
+        return subprocess.run(
+            [sys.executable, str(CODEX_HOOK)],
+            input=input_text,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd="/tmp",
+            timeout=10,
+            check=False,
+        )
+
+    @staticmethod
+    def token_count_event(total_tokens, context_window, primary, secondary):
+        return {
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {"total_tokens": total_tokens},
+                    "model_context_window": context_window,
+                },
+                "rate_limits": {
+                    "primary": primary,
+                    "secondary": secondary,
+                },
+            },
+        }
+
+    def test_complete_snapshot_uses_latest_token_count_event(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transcript_path = Path(temp_dir) / "rollout.jsonl"
+            old_event = self.token_count_event(
+                128000,
+                256000,
+                {"window_minutes": 300, "used_percent": 5},
+                {"window_minutes": 10080, "used_percent": 20},
+            )
+            latest_event = self.token_count_event(
+                64000,
+                256000,
+                {"window_minutes": 300, "used_percent": 12.5},
+                {"window_minutes": 10080, "used_percent": 40},
+            )
+            transcript_path.write_text(
+                "\n".join((json.dumps(old_event), json.dumps(latest_event))),
+                encoding="utf-8",
+            )
+            output_path = Path(temp_dir) / "codex.json"
+
+            result = self.run_hook(
+                {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(snapshot["title"], "Codex")
+        self.assertEqual(snapshot["symbol"], "camera.aperture")
+        self.assertEqual(snapshot["metricsBarValue"], "25%")
+        self.assertEqual(
+            snapshot["metrics"],
+            [
+                {"title": "Model", "formattedValue": "gpt-test"},
+                {
+                    "title": "Context",
+                    "formattedValue": "25%",
+                    "normalizedValue": 0.25,
+                },
+                {
+                    "title": "5h",
+                    "formattedValue": "12.5%",
+                    "normalizedValue": 0.125,
+                },
+                {
+                    "title": "7d",
+                    "formattedValue": "40%",
+                    "normalizedValue": 0.4,
+                },
+            ],
+        )
+        self.assertRegex(
+            snapshot["lastUpdatedDate"],
+            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$",
+        )
+        parsed_timestamp = datetime.fromisoformat(
+            snapshot["lastUpdatedDate"].replace("Z", "+00:00")
+        )
+        self.assertIsNotNone(parsed_timestamp.tzinfo)
+
+    def test_transcript_ignores_bad_lines_and_deduplicates_window_titles(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transcript_path = Path(temp_dir) / "rollout.jsonl"
+            first_event = self.token_count_event(
+                10,
+                100,
+                {"window_minutes": 60, "used_percent": 10},
+                {"window_minutes": 120, "used_percent": 20},
+            )
+            latest_event = self.token_count_event(
+                20,
+                100,
+                {"window_minutes": 90, "used_percent": 25},
+                {"window_minutes": 90, "used_percent": 75},
+            )
+            lines = [
+                "{",
+                json.dumps(first_event),
+                "[]",
+                json.dumps({"type": "event_msg", "payload": []}),
+                json.dumps(latest_event),
+                "null",
+            ]
+            transcript_path.write_text("\n".join(lines), encoding="utf-8")
+            output_path = Path(temp_dir) / "codex.json"
+
+            result = self.run_hook(
+                {"transcript_path": str(transcript_path), "model": "  gpt-test  "},
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "gpt-test"},
+                    {
+                        "title": "Context",
+                        "formattedValue": "20%",
+                        "normalizedValue": 0.2,
+                    },
+                    {
+                        "title": "90m",
+                        "formattedValue": "25%",
+                        "normalizedValue": 0.25,
+                    },
+                ],
+            )
+
+    def test_missing_transcript_writes_model_only_without_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "codex.json"
+            result = self.run_hook(
+                {
+                    "transcript_path": str(Path(temp_dir) / "missing.jsonl"),
+                    "model": "  gpt-missing  ",
+                },
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                snapshot["metrics"],
+                [{"title": "Model", "formattedValue": "gpt-missing"}],
+            )
+            self.assertNotIn("metricsBarValue", snapshot)
+
+    def test_invalid_numbers_are_omitted_and_valid_percentages_are_clamped(self):
+        invalid_cases = [
+            (
+                True,
+                256000,
+                {"window_minutes": 300, "used_percent": True},
+                {"window_minutes": 10080, "used_percent": math.nan},
+            ),
+            (
+                math.inf,
+                -1,
+                {"window_minutes": 300, "used_percent": math.inf},
+                {"window_minutes": 10080, "used_percent": -math.inf},
+            ),
+        ]
+        invalid_windows = [True, math.nan, math.inf, -1, 0]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for index, (total, window, primary, secondary) in enumerate(invalid_cases):
+                with self.subTest(kind="invalid percentages", index=index):
+                    transcript_path = Path(temp_dir) / f"invalid-{index}.jsonl"
+                    transcript_path.write_text(
+                        json.dumps(
+                            self.token_count_event(total, window, primary, secondary)
+                        ),
+                        encoding="utf-8",
+                    )
+                    output_path = Path(temp_dir) / f"invalid-{index}.json"
+                    result = self.run_hook(
+                        {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                        output_path,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "{}\n")
+                    self.assertEqual(result.stderr, "")
+                    output_text = output_path.read_text(encoding="utf-8")
+                    self.assertNotIn("NaN", output_text)
+                    self.assertNotIn("Infinity", output_text)
+                    self.assertEqual(
+                        json.loads(output_text)["metrics"],
+                        [{"title": "Model", "formattedValue": "gpt-test"}],
+                    )
+
+            for index, invalid_window in enumerate(invalid_windows):
+                with self.subTest(kind="invalid rate window", value=invalid_window):
+                    transcript_path = Path(temp_dir) / f"window-{index}.jsonl"
+                    transcript_path.write_text(
+                        json.dumps(
+                            self.token_count_event(
+                                True,
+                                100,
+                                {"window_minutes": invalid_window, "used_percent": 25},
+                                None,
+                            )
+                        ),
+                        encoding="utf-8",
+                    )
+                    output_path = Path(temp_dir) / f"window-{index}.json"
+                    result = self.run_hook(
+                        {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                        output_path,
+                    )
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "{}\n")
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(
+                        json.loads(output_path.read_text(encoding="utf-8"))["metrics"],
+                        [{"title": "Model", "formattedValue": "gpt-test"}],
+                    )
+
+            clamped_transcript = Path(temp_dir) / "clamped.jsonl"
+            clamped_transcript.write_text(
+                json.dumps(
+                    self.token_count_event(
+                        150,
+                        100,
+                        {"window_minutes": 90, "used_percent": -5},
+                        {"window_minutes": 120, "used_percent": 140},
+                    )
+                ),
+                encoding="utf-8",
+            )
+            clamped_output = Path(temp_dir) / "clamped.json"
+            clamped_result = self.run_hook(
+                {"transcript_path": str(clamped_transcript), "model": "gpt-test"},
+                clamped_output,
+            )
+
+            self.assertEqual(clamped_result.returncode, 0, clamped_result.stderr)
+            self.assertEqual(clamped_result.stdout, "{}\n")
+            self.assertEqual(clamped_result.stderr, "")
+            clamped_snapshot = json.loads(clamped_output.read_text(encoding="utf-8"))
+            self.assertEqual(clamped_snapshot["metricsBarValue"], "100%")
+            self.assertEqual(
+                clamped_snapshot["metrics"][1:],
+                [
+                    {
+                        "title": "Context",
+                        "formattedValue": "100%",
+                        "normalizedValue": 1.0,
+                    },
+                    {
+                        "title": "90m",
+                        "formattedValue": "0%",
+                        "normalizedValue": 0.0,
+                    },
+                    {
+                        "title": "2h",
+                        "formattedValue": "100%",
+                        "normalizedValue": 1.0,
+                    },
+                ],
+            )
+
+    def test_malformed_and_non_object_hook_input_use_codex_model(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            hook_inputs = (
+                "{",
+                "[]",
+                json.dumps({"model": "   "}),
+                json.dumps({"model": 7}),
+            )
+            for index, hook_input in enumerate(hook_inputs):
+                with self.subTest(hook_input=hook_input):
+                    output_path = Path(temp_dir) / f"hook-{index}.json"
+                    result = self.run_hook(hook_input, output_path)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "{}\n")
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(
+                        json.loads(output_path.read_text(encoding="utf-8"))["metrics"],
+                        [{"title": "Model", "formattedValue": "Codex"}],
+                    )
+
+    def test_output_failure_reports_diagnostic_exits_zero_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            parent = Path(temp_dir) / "existing"
+            parent.mkdir()
+            output_path = parent / "snapshot.json"
+            output_path.write_text("old snapshot", encoding="utf-8")
+            harness = textwrap.dedent(
+                f"""
+                import io
+                import os
+                import runpy
+
+                def failing_replace(source, destination):
+                    raise OSError("replace failed")
+
+                os.replace = failing_replace
+                os.environ["RUNCAT_OUT_FILE"] = {str(output_path)!r}
+                sys_input = {{"model": "gpt-test"}}
+                import json
+                import sys
+                sys.stdin = io.StringIO(json.dumps(sys_input))
+                runpy.run_path({str(CODEX_HOOK)!r}, run_name="__main__")
+                """
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", harness],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertTrue(result.stderr.startswith("RunCat Codex hook:"), result.stderr)
+            self.assertEqual(output_path.read_text(encoding="utf-8"), "old snapshot")
+            self.assertEqual(list(parent.glob(".runcat-*")), [])
+
+    def test_default_output_path_uses_home_codex_directory(self):
+        with tempfile.TemporaryDirectory() as temp_home:
+            result = self.run_hook(
+                {"model": "gpt-test"},
+                env_overrides={"HOME": temp_home},
+            )
+            output_path = Path(temp_home) / ".codex" / "runcat-usage.json"
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                json.loads(output_path.read_text(encoding="utf-8"))["metrics"],
+                [{"title": "Model", "formattedValue": "gpt-test"}],
+            )
+
+    def test_atomic_writer_strictly_rejects_nan_without_leakage(self):
+        codex_hook = load_codex_hook_module()
+        self.assertTrue(
+            hasattr(codex_hook, "atomic_write_json"),
+            "importable atomic_write_json helper is missing",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "snapshot.json"
+
+            with self.assertRaises(ValueError):
+                codex_hook.atomic_write_json(
                     str(output_path),
                     {"normalizedValue": math.nan},
                 )
