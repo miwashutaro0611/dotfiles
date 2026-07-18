@@ -98,7 +98,7 @@ def get_git_branch(cwd):
 def get_github_pr(cwd):
     try:
         result = subprocess.run(
-            ['gh', 'pr', 'view', '--json', 'number,state', '--jq', '"\(.number)|\(.state)"'],
+            ['gh', 'pr', 'view', '--json', 'number,state', '--jq', r'"\(.number)|\(.state)"'],
             cwd=cwd, capture_output=True, text=True, timeout=5,
             env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}
         )
@@ -140,29 +140,37 @@ def build_runcat_snapshot(model, context, five_hour, seven_day):
     return snapshot
 
 
-def write_runcat_snapshot(snapshot):
-    output_path = os.environ.get('RUNCAT_OUT_FILE') or os.path.expanduser(
-        '~/.claude/runcat-usage.json'
-    )
+def atomic_write_json(output_path, value):
     parent_dir = os.path.dirname(output_path) or '.'
+    os.makedirs(parent_dir, exist_ok=True)
+    fd = None
     temp_path = None
     try:
         fd, temp_path = tempfile.mkstemp(prefix='.runcat-', dir=parent_dir)
-        with os.fdopen(fd, 'w', encoding='utf-8') as output_file:
-            json.dump(snapshot, output_file, ensure_ascii=False, allow_nan=False)
+        output_file = os.fdopen(fd, 'w', encoding='utf-8')
+        fd = None
+        with output_file:
+            json.dump(value, output_file, ensure_ascii=False, allow_nan=False)
             output_file.write('\n')
             output_file.flush()
             os.fsync(output_file.fileno())
         os.replace(temp_path, output_path)
         temp_path = None
-    except Exception:
-        pass
     finally:
+        if fd is not None:
+            os.close(fd)
         if temp_path is not None:
             try:
                 os.unlink(temp_path)
             except OSError:
                 pass
+
+
+def write_runcat_snapshot(snapshot):
+    output_path = os.environ.get('RUNCAT_OUT_FILE') or os.path.expanduser(
+        '~/.claude/runcat-usage.json'
+    )
+    atomic_write_json(output_path, snapshot)
 
 
 def main():

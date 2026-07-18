@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import math
 import os
@@ -13,16 +14,28 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STATUSLINE = REPO_ROOT / "claude" / "statusline.py"
 
 
+def load_statusline_module():
+    spec = importlib.util.spec_from_file_location("claude_statusline", STATUSLINE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class RunCatMetricsTests(unittest.TestCase):
     maxDiff = None
 
-    def run_statusline(self, payload, output_path):
+    def run_statusline(self, payload, output_path=None, env_overrides=None):
         if isinstance(payload, str):
             input_text = payload
         else:
             input_text = json.dumps(payload)
         env = os.environ.copy()
-        env["RUNCAT_OUT_FILE"] = str(output_path)
+        if output_path is None:
+            env.pop("RUNCAT_OUT_FILE", None)
+        else:
+            env["RUNCAT_OUT_FILE"] = str(output_path)
+        if env_overrides:
+            env.update(env_overrides)
         return subprocess.run(
             [sys.executable, str(STATUSLINE)],
             input=input_text,
@@ -197,6 +210,26 @@ class RunCatMetricsTests(unittest.TestCase):
                 [{"title": "Model", "formattedValue": "Claude Test"}],
             )
 
+            infinity_payload = {
+                "model": {"display_name": "Claude Test"},
+                "workspace": {"current_dir": "/tmp"},
+                "context_window": {"used_percentage": math.inf},
+                "rate_limits": {
+                    "five_hour": {"used_percentage": -math.inf},
+                },
+            }
+            infinity_path = Path(temp_dir) / "infinity.json"
+            infinity_result = self.run_statusline(infinity_payload, infinity_path)
+
+            self.assertEqual(infinity_result.returncode, 0, infinity_result.stderr)
+            self.assertEqual(infinity_result.stdout, " Claude Test ")
+            infinity_text = infinity_path.read_text(encoding="utf-8")
+            self.assertNotIn("Infinity", infinity_text)
+            self.assertEqual(
+                json.loads(infinity_text)["metrics"],
+                [{"title": "Model", "formattedValue": "Claude Test"}],
+            )
+
             clamped_payload = {
                 "model": {"display_name": "Claude Test"},
                 "workspace": {"current_dir": "/tmp"},
@@ -286,6 +319,46 @@ class RunCatMetricsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, expected_stdout)
             self.assertEqual(list(parent.glob(".runcat-*")), [])
+
+    def test_default_output_path_uses_home_claude_directory(self):
+        payload = {
+            "model": {"display_name": "Claude Test"},
+            "workspace": {"current_dir": "/tmp"},
+        }
+
+        with tempfile.TemporaryDirectory() as temp_home:
+            result = self.run_statusline(
+                payload,
+                env_overrides={"HOME": temp_home},
+            )
+            output_path = Path(temp_home) / ".claude" / "runcat-usage.json"
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, " Claude Test ")
+            self.assertTrue(output_path.exists(), "default snapshot was not written")
+            self.assertEqual(
+                json.loads(output_path.read_text(encoding="utf-8"))["metrics"],
+                [{"title": "Model", "formattedValue": "Claude Test"}],
+            )
+
+    def test_atomic_writer_rejects_nan_without_target_or_temp_leakage(self):
+        statusline = load_statusline_module()
+        self.assertTrue(
+            hasattr(statusline, "atomic_write_json"),
+            "importable atomic_write_json helper is missing",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "snapshot.json"
+
+            with self.assertRaises(ValueError):
+                statusline.atomic_write_json(
+                    str(output_path),
+                    {"normalizedValue": math.nan},
+                )
+
+            self.assertFalse(output_path.exists())
+            self.assertEqual(list(Path(temp_dir).glob(".runcat-*")), [])
 
 
 if __name__ == "__main__":
