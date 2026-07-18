@@ -166,10 +166,31 @@ def atomic_write_json(output_path, value):
                 pass
 
 
+def snapshot_has_usage(snapshot):
+    metrics = snapshot.get('metrics') if isinstance(snapshot, dict) else None
+    if not isinstance(metrics, list):
+        return False
+    return any(
+        isinstance(metric, dict)
+        and metric.get('title') in ('Context', '5h', '7d')
+        for metric in metrics
+    )
+
+
+def existing_snapshot_has_usage(output_path):
+    try:
+        with open(output_path, encoding='utf-8') as snapshot_file:
+            return snapshot_has_usage(json.load(snapshot_file))
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
+        return False
+
+
 def write_runcat_snapshot(snapshot):
     output_path = os.environ.get('RUNCAT_OUT_FILE') or os.path.expanduser(
         '~/.claude/runcat-usage.json'
     )
+    if not snapshot_has_usage(snapshot) and existing_snapshot_has_usage(output_path):
+        return
     atomic_write_json(output_path, snapshot)
 
 

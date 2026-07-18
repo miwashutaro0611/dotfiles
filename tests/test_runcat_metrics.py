@@ -116,6 +116,37 @@ class RunCatMetricsTests(unittest.TestCase):
         )
         self.assertIsNotNone(parsed_timestamp.tzinfo)
 
+    def test_sparse_statusline_input_preserves_existing_usage_snapshot(self):
+        full_payload = {
+            "model": {"display_name": "Claude Full"},
+            "workspace": {"current_dir": "/tmp"},
+            "context_window": {"used_percentage": 42.25},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 18},
+                "seven_day": {"used_percentage": 31.5},
+            },
+        }
+        sparse_payload = {
+            "model": {"display_name": "Claude Sparse"},
+            "workspace": {"current_dir": "/tmp"},
+        }
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "claude.json"
+            full_result = self.run_statusline(full_payload, output_path)
+            self.assertEqual(full_result.returncode, 0, full_result.stderr)
+            original_snapshot = output_path.read_text(encoding="utf-8")
+
+            sparse_result = self.run_statusline(sparse_payload, output_path)
+
+            self.assertEqual(sparse_result.returncode, 0, sparse_result.stderr)
+            self.assertEqual(sparse_result.stdout, " Claude Sparse ")
+            self.assertEqual(
+                output_path.read_text(encoding="utf-8"),
+                original_snapshot,
+                "a model-only update must not erase the last known usage values",
+            )
+
     def test_snapshot_preserves_precision_and_rounds_normalized_value(self):
         statusline = load_statusline_module()
 
