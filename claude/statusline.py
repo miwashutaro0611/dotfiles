@@ -1,15 +1,39 @@
 #!/usr/bin/env python3
 """Pattern 4: Fine-grained progress bar with true color gradient"""
-import json, sys, subprocess, os, time
-from datetime import datetime
-
-data = json.load(sys.stdin)
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
 
 BLOCKS = ' ▏▎▍▌▋▊▉█'
 R = '\033[0m'
 DIM = '\033[2m'
 CYAN = '\033[36m'
 GREEN = '\033[32m'
+
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def valid_percentage(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return min(max(value, 0), 100)
+
+
+def load_input():
+    try:
+        value = json.load(sys.stdin)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return as_dict(value)
 
 def gradient(pct):
     if pct < 50:
@@ -86,33 +110,109 @@ def get_github_pr(cwd):
         pass
     return None
 
-cwd = data.get('workspace', {}).get('current_dir') or data.get('cwd', os.getcwd())
-branch = get_git_branch(cwd)
-pr_info = get_github_pr(cwd) if branch else None
 
-model = data.get('model', {}).get('display_name', 'Claude')
-header_parts = [model]
-if branch:
-    header_parts.append(f'{CYAN}{branch}{R}')
-if pr_info:
-    state_color = GREEN if pr_info['state'].upper() == 'OPEN' else DIM
-    header_parts.append(f'{state_color}PR#{pr_info["number"]}{R}')
+def percentage_metric(title, value):
+    return {
+        'title': title,
+        'formattedValue': f'{round(value)}%',
+        'normalizedValue': value / 100,
+    }
 
-header = ' '.join(header_parts)
-lines = [f' {header} ']
 
-ctx = data.get('context_window', {}).get('used_percentage')
-if ctx is not None:
-    lines.append(f' {fmt("ctx", ctx)} ')
+def build_runcat_snapshot(model, context, five_hour, seven_day):
+    metrics = [{'title': 'Model', 'formattedValue': model}]
+    for title, value in (
+        ('Context', context),
+        ('5h', five_hour),
+        ('7d', seven_day),
+    ):
+        if value is not None:
+            metrics.append(percentage_metric(title, value))
 
-five_data = data.get('rate_limits', {}).get('five_hour', {})
-five = five_data.get('used_percentage')
-if five is not None:
-    lines.append(f' {fmt("5h", five)}{fmt_reset(five_data.get("resets_at"))} ')
+    snapshot = {
+        'title': 'Claude Code',
+        'symbol': 'staroflife',
+        'metrics': metrics,
+        'lastUpdatedDate': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+    }
+    if context is not None:
+        snapshot['metricsBarValue'] = f'{round(context)}%'
+    return snapshot
 
-week_data = data.get('rate_limits', {}).get('seven_day', {})
-week = week_data.get('used_percentage')
-if week is not None:
-    lines.append(f' {fmt("7d", week)}{fmt_reset(week_data.get("resets_at"))} ')
 
-print('\n'.join(lines), end='')
+def write_runcat_snapshot(snapshot):
+    output_path = os.environ.get('RUNCAT_OUT_FILE') or os.path.expanduser(
+        '~/.claude/runcat-usage.json'
+    )
+    parent_dir = os.path.dirname(output_path) or '.'
+    temp_path = None
+    try:
+        fd, temp_path = tempfile.mkstemp(prefix='.runcat-', dir=parent_dir)
+        with os.fdopen(fd, 'w', encoding='utf-8') as output_file:
+            json.dump(snapshot, output_file, ensure_ascii=False, allow_nan=False)
+            output_file.write('\n')
+            output_file.flush()
+            os.fsync(output_file.fileno())
+        os.replace(temp_path, output_path)
+        temp_path = None
+    except Exception:
+        pass
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def main():
+    data = load_input()
+    workspace = as_dict(data.get('workspace'))
+    cwd = workspace.get('current_dir') or data.get('cwd', os.getcwd())
+    branch = get_git_branch(cwd)
+    pr_info = get_github_pr(cwd) if branch else None
+
+    model_value = as_dict(data.get('model')).get('display_name', 'Claude')
+    model = model_value if isinstance(model_value, str) else 'Claude'
+    header_parts = [model]
+    if branch:
+        header_parts.append(f'{CYAN}{branch}{R}')
+    if pr_info:
+        state_color = GREEN if pr_info['state'].upper() == 'OPEN' else DIM
+        header_parts.append(f'{state_color}PR#{pr_info["number"]}{R}')
+
+    header = ' '.join(header_parts)
+    lines = [f' {header} ']
+
+    context = valid_percentage(
+        as_dict(data.get('context_window')).get('used_percentage')
+    )
+    if context is not None:
+        lines.append(f' {fmt("ctx", context)} ')
+
+    rate_limits = as_dict(data.get('rate_limits'))
+    five_data = as_dict(rate_limits.get('five_hour'))
+    five_hour = valid_percentage(five_data.get('used_percentage'))
+    if five_hour is not None:
+        lines.append(
+            f' {fmt("5h", five_hour)}{fmt_reset(five_data.get("resets_at"))} '
+        )
+
+    week_data = as_dict(rate_limits.get('seven_day'))
+    seven_day = valid_percentage(week_data.get('used_percentage'))
+    if seven_day is not None:
+        lines.append(
+            f' {fmt("7d", seven_day)}{fmt_reset(week_data.get("resets_at"))} '
+        )
+
+    try:
+        snapshot = build_runcat_snapshot(model, context, five_hour, seven_day)
+        write_runcat_snapshot(snapshot)
+    except Exception:
+        pass
+
+    print('\n'.join(lines), end='')
+
+
+if __name__ == '__main__':
+    main()
