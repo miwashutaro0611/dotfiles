@@ -42,7 +42,7 @@ def latest_token_count(transcript_path):
 
     latest = None
     try:
-        with open(transcript_path, encoding="utf-8") as transcript:
+        with open(transcript_path, encoding="utf-8", errors="replace") as transcript:
             for line in transcript:
                 try:
                     event = as_dict(json.loads(line))
@@ -66,8 +66,8 @@ def percentage_metric(title, value):
 
 def context_percentage(token_count):
     info = as_dict(as_dict(token_count).get("info"))
-    total_usage = as_dict(info.get("total_token_usage"))
-    total_tokens = finite_number(total_usage.get("total_tokens"))
+    last_usage = as_dict(info.get("last_token_usage"))
+    total_tokens = finite_number(last_usage.get("total_tokens"))
     context_window = finite_number(info.get("model_context_window"))
     if total_tokens is None or context_window is None or context_window <= 0:
         return None

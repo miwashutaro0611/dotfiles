@@ -426,13 +426,22 @@ class CodexRunCatMetricsTests(unittest.TestCase):
         )
 
     @staticmethod
-    def token_count_event(total_tokens, context_window, primary, secondary):
+    def token_count_event(
+        total_tokens,
+        context_window,
+        primary,
+        secondary,
+        last_total_tokens=None,
+    ):
+        if last_total_tokens is None:
+            last_total_tokens = total_tokens
         return {
             "type": "event_msg",
             "payload": {
                 "type": "token_count",
                 "info": {
                     "total_token_usage": {"total_tokens": total_tokens},
+                    "last_token_usage": {"total_tokens": last_total_tokens},
                     "model_context_window": context_window,
                 },
                 "rate_limits": {
@@ -506,6 +515,43 @@ class CodexRunCatMetricsTests(unittest.TestCase):
         )
         self.assertIsNotNone(parsed_timestamp.tzinfo)
 
+    def test_context_uses_last_token_usage_instead_of_accumulated_total(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transcript_path = Path(temp_dir) / "rollout.jsonl"
+            transcript_path.write_text(
+                json.dumps(
+                    self.token_count_event(
+                        192000,
+                        256000,
+                        None,
+                        None,
+                        last_total_tokens=64000,
+                    )
+                ),
+                encoding="utf-8",
+            )
+            output_path = Path(temp_dir) / "codex.json"
+
+            result = self.run_hook(
+                {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertIn("metricsBarValue", snapshot)
+            self.assertEqual(snapshot["metricsBarValue"], "25%")
+            self.assertEqual(
+                snapshot["metrics"][1],
+                {
+                    "title": "Context",
+                    "formattedValue": "25%",
+                    "normalizedValue": 0.25,
+                },
+            )
+
     def test_transcript_ignores_bad_lines_and_deduplicates_window_titles(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             transcript_path = Path(temp_dir) / "rollout.jsonl"
@@ -552,6 +598,38 @@ class CodexRunCatMetricsTests(unittest.TestCase):
                     },
                     {
                         "title": "90m",
+                        "formattedValue": "25%",
+                        "normalizedValue": 0.25,
+                    },
+                ],
+            )
+
+    def test_transcript_preserves_latest_event_before_invalid_utf8_line(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            transcript_path = Path(temp_dir) / "rollout.jsonl"
+            valid_event = self.token_count_event(64000, 256000, None, None)
+            transcript_path.write_bytes(
+                json.dumps(valid_event).encode("utf-8") + b"\n\xff\xfe\n"
+            )
+            output_path = Path(temp_dir) / "codex.json"
+
+            result = self.run_hook(
+                {"transcript_path": str(transcript_path), "model": "gpt-test"},
+                output_path,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "{}\n")
+            self.assertEqual(result.stderr, "")
+            snapshot = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertIn("metricsBarValue", snapshot)
+            self.assertEqual(snapshot["metricsBarValue"], "25%")
+            self.assertEqual(
+                snapshot["metrics"],
+                [
+                    {"title": "Model", "formattedValue": "gpt-test"},
+                    {
+                        "title": "Context",
                         "formattedValue": "25%",
                         "normalizedValue": 0.25,
                     },
