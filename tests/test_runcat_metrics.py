@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import datetime
 import json
 import math
 import os
@@ -69,20 +70,21 @@ class RunCatMetricsTests(unittest.TestCase):
             result = self.run_statusline(payload, output_path)
 
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
             self.assertEqual(result.stdout, expected_stdout)
             self.assertTrue(output_path.exists(), "RunCat snapshot was not written")
             snapshot = json.loads(output_path.read_text(encoding="utf-8"))
 
         self.assertEqual(snapshot["title"], "Claude Code")
         self.assertEqual(snapshot["symbol"], "staroflife")
-        self.assertEqual(snapshot["metricsBarValue"], "42%")
+        self.assertEqual(snapshot["metricsBarValue"], "42.25%")
         self.assertEqual(
             snapshot["metrics"],
             [
                 {"title": "Model", "formattedValue": "Claude Test"},
                 {
                     "title": "Context",
-                    "formattedValue": "42%",
+                    "formattedValue": "42.25%",
                     "normalizedValue": 0.4225,
                 },
                 {
@@ -92,7 +94,7 @@ class RunCatMetricsTests(unittest.TestCase):
                 },
                 {
                     "title": "7d",
-                    "formattedValue": "32%",
+                    "formattedValue": "31.5%",
                     "normalizedValue": 0.315,
                 },
             ],
@@ -100,6 +102,30 @@ class RunCatMetricsTests(unittest.TestCase):
         self.assertRegex(
             snapshot["lastUpdatedDate"],
             r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$",
+        )
+        parsed_timestamp = datetime.fromisoformat(
+            snapshot["lastUpdatedDate"].replace("Z", "+00:00")
+        )
+        self.assertIsNotNone(parsed_timestamp.tzinfo)
+
+    def test_snapshot_preserves_precision_and_rounds_normalized_value(self):
+        statusline = load_statusline_module()
+
+        snapshot = statusline.build_runcat_snapshot(
+            "Claude Test",
+            33.33333,
+            None,
+            None,
+        )
+
+        self.assertEqual(snapshot["metricsBarValue"], "33.3333%")
+        self.assertEqual(
+            snapshot["metrics"][1],
+            {
+                "title": "Context",
+                "formattedValue": "33.3333%",
+                "normalizedValue": 0.3333,
+            },
         )
 
     def test_atomic_write_uses_same_directory_marker_and_replace(self):
@@ -171,6 +197,10 @@ class RunCatMetricsTests(unittest.TestCase):
                 "context_window": [],
                 "rate_limits": {"five_hour": None, "seven_day": "invalid"},
             },
+            "empty model": {
+                "model": {"display_name": ""},
+                "workspace": {"current_dir": "/tmp"},
+            },
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             for index, (name, payload) in enumerate(cases.items()):
@@ -183,7 +213,7 @@ class RunCatMetricsTests(unittest.TestCase):
                     snapshot = json.loads(output_path.read_text(encoding="utf-8"))
                     self.assertEqual(
                         snapshot["metrics"],
-                        [{"title": "Model", "formattedValue": "Claude"}],
+                        [{"title": "Model", "formattedValue": "Claude Code"}],
                     )
                     self.assertNotIn("metricsBarValue", snapshot)
 
@@ -262,7 +292,7 @@ class RunCatMetricsTests(unittest.TestCase):
                     },
                     {
                         "title": "7d",
-                        "formattedValue": "32%",
+                        "formattedValue": "31.5%",
                         "normalizedValue": 0.315,
                     },
                 ],

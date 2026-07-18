@@ -114,8 +114,8 @@ def get_github_pr(cwd):
 def percentage_metric(title, value):
     return {
         'title': title,
-        'formattedValue': f'{round(value)}%',
-        'normalizedValue': value / 100,
+        'formattedValue': f'{value:g}%',
+        'normalizedValue': round(value / 100, 4),
     }
 
 
@@ -136,7 +136,7 @@ def build_runcat_snapshot(model, context, five_hour, seven_day):
         'lastUpdatedDate': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
     }
     if context is not None:
-        snapshot['metricsBarValue'] = f'{round(context)}%'
+        snapshot['metricsBarValue'] = f'{context:g}%'
     return snapshot
 
 
@@ -180,9 +180,11 @@ def main():
     branch = get_git_branch(cwd)
     pr_info = get_github_pr(cwd) if branch else None
 
-    model_value = as_dict(data.get('model')).get('display_name', 'Claude')
-    model = model_value if isinstance(model_value, str) else 'Claude'
-    header_parts = [model]
+    model_value = as_dict(data.get('model')).get('display_name')
+    valid_model = isinstance(model_value, str) and bool(model_value)
+    terminal_model = model_value if valid_model else 'Claude'
+    snapshot_model = model_value if valid_model else 'Claude Code'
+    header_parts = [terminal_model]
     if branch:
         header_parts.append(f'{CYAN}{branch}{R}')
     if pr_info:
@@ -214,7 +216,12 @@ def main():
         )
 
     try:
-        snapshot = build_runcat_snapshot(model, context, five_hour, seven_day)
+        snapshot = build_runcat_snapshot(
+            snapshot_model,
+            context,
+            five_hour,
+            seven_day,
+        )
         write_runcat_snapshot(snapshot)
     except Exception:
         pass
