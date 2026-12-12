@@ -60,6 +60,7 @@ LINKS=(
   "claude/statusline-command.sh::$HOME/.claude/statusline-command.sh"
   "claude/.mcp.json::$HOME/.claude/.mcp.json"
   "claude/agents::$HOME/.claude/agents"
+  "claude/commands::$HOME/.claude/commands"
   "claude/skills/effect-names::$HOME/.claude/skills/effect-names"
 
   "codex/config.toml::$HOME/.codex/config.toml"

@@ -47,6 +47,7 @@ brew bundle --file=Brewfile
 | `zsh/.zshrc` `.zshenv` `.zprofile` | `~/.zshrc` ほか |
 | `git/.gitconfig` `.gitignore_global` | `~/.gitconfig` ほか |
 | `claude/{settings.json, statusline.py, ..., agents/}` | `~/.claude/...` |
+| `claude/commands/` | `~/.claude/commands/` (`/commit-push-pr` など自作スラッシュコマンド) |
 | `claude/skills/effect-names/` | `~/.claude/skills/effect-names/` |
 | `codex/{config.toml, hooks.json, runcat-hook.py}` | `~/.codex/{config.toml, hooks.json, runcat-hook.py}` |
 | `gemini/settings.json` | `~/.gemini/settings.json` |
