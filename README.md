@@ -47,6 +47,7 @@ brew bundle --file=Brewfile
 | `zsh/.zshrc` `.zshenv` `.zprofile` | `~/.zshrc` ほか |
 | `git/.gitconfig` `.gitignore_global` | `~/.gitconfig` ほか |
 | `claude/{settings.json, statusline.py, ..., agents/}` | `~/.claude/...` |
+| `claude/skills/effect-names/` | `~/.claude/skills/effect-names/` |
 | `codex/{config.toml, hooks.json, runcat-hook.py}` | `~/.codex/{config.toml, hooks.json, runcat-hook.py}` |
 | `gemini/settings.json` | `~/.gemini/settings.json` |
 | `ai/AGENTS.md` | `~/AGENTS.md` |
@@ -97,4 +98,4 @@ Adobe Creative Cloud / Affinity / Final Cut Pro / Xcode / Dia 等は手動イン
 - 認証情報を含むファイル (`auth.json`, `oauth_creds.json`, `.env` など)
 - ランタイムデータ (`sessions/`, `history.jsonl`, `cache/`, sqlite ログ など)
 - マシン固有 / プロジェクト固有のエントリ (codex `config.toml` 内の `[projects.*]` など)
-- `~/.claude/skills/` (ツール側で動的に管理されるため)
+- `~/.claude/skills/` 全体 (ツール側で動的に管理されるため。自作スキルだけ `claude/skills/<name>/` に置き、スキル単位でリンクする)
