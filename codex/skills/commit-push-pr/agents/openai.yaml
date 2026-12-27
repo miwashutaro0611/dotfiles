@@ -1,0 +1,4 @@
+interface:
+  display_name: "commit-push-pr"
+  short_description: "変更をコミットしてプッシュし、GitHubのPRを作成・更新する"
+  default_prompt: "$commit-push-pr で現在の変更をコミットしてプッシュし、GitHubのPRを作成または更新してください。"
