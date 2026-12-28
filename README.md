@@ -47,8 +47,10 @@ brew bundle --file=Brewfile
 | `zsh/.zshrc` `.zshenv` `.zprofile` | `~/.zshrc` ほか |
 | `git/.gitconfig` `.gitignore_global` | `~/.gitconfig` ほか |
 | `claude/{settings.json, statusline.py, ..., agents/}` | `~/.claude/...` |
+| `claude/commands/` | `~/.claude/commands/` (`/commit-push-pr` など自作スラッシュコマンド) |
 | `claude/skills/effect-names/` | `~/.claude/skills/effect-names/` |
 | `codex/{config.toml, hooks.json, runcat-hook.py}` | `~/.codex/{config.toml, hooks.json, runcat-hook.py}` |
+| `codex/skills/commit-push-pr/` | `~/.agents/skills/commit-push-pr`（Codex の `/` メニューまたは `$commit-push-pr` で呼び出し。手順は [Claude Code 版](claude/commands/commit-push-pr.md) と共通） |
 | `gemini/settings.json` | `~/.gemini/settings.json` |
 | `ai/AGENTS.md` | `~/AGENTS.md` |
 | `starship/starship.toml` | `~/.config/starship.toml` |
